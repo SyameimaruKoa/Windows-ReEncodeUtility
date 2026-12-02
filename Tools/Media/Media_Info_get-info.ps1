@@ -413,7 +413,7 @@ function Show-FFplayVerification {
             $psi = [System.Diagnostics.ProcessStartInfo]::new()
             $psi.FileName = $childExe
             $psi.Arguments = "-NoProfile -EncodedCommand $encoded"
-            $psi.WorkingDirectory = (Get-Location).Path
+            $psi.WorkingDirectory = (Get-Location).ProviderPath
             $psi.UseShellExecute = $false
             $psi.CreateNoWindow = $true
             $child = [System.Diagnostics.Process]::Start($psi)
