@@ -175,6 +175,15 @@ else {
     Write-Host "[WARN] Modules\TelecineDetector.ps1 が見つからないため、3:2判定は従来の検出にフォールバックします。" -ForegroundColor Yellow
 }
 
+# --- 中間ファイル／チップ優先共通モジュール ---
+$intermediateHardwarePath = Join-Path $global:ScriptDir 'Modules\IntermediateHardware.ps1'
+if (Test-Path -LiteralPath $intermediateHardwarePath) {
+    . $intermediateHardwarePath
+}
+else {
+    Write-Host "[WARN] Modules\IntermediateHardware.ps1 が見つからないため、プラットフォーム向け・中間ファイルのHW設定が使えません。" -ForegroundColor Yellow
+}
+
 # --- 依存スクリプトの確認 ---
 $optionsScriptPath = Join-Path $global:ScriptDir "get-ffmpegOptions.ps1"
 if (-not (Test-Path $optionsScriptPath)) {
@@ -2359,13 +2368,13 @@ function Invoke-PlatformDetailedSetup {
             Write-Host "`n  ⚠ 警告: libaom-av1は非常に低速です。" -ForegroundColor Yellow
             Write-Host "  エンコード時間がlibsvtav1の10倍以上かかる場合があります。" -ForegroundColor Yellow
             Write-Host "  マルチスレッド設定: -row-mt 1 -tiles 2x2 (自動適用)`n" -ForegroundColor Yellow
-            Read-Host "  Enterキーで続行"
+            $null = Read-Host "  Enterキーで続行"
         }
         elseif ($specificEncoder -eq "rav1e") {
             Write-Host "`n  ℹ rav1eはlibsvtav1より低速ですが、libaom-av1よりは高速です。" -ForegroundColor Cyan
             Write-Host "  マルチスレッド設定: -tiles 4 (自動適用)" -ForegroundColor Cyan
             Write-Host "  ※ CRF+Maxrateモードでは品質指定なしのビットレートモードで動作します。`n" -ForegroundColor Cyan
-            Read-Host "  Enterキーで続行"
+            $null = Read-Host "  Enterキーで続行"
         }
     }
 
@@ -3345,7 +3354,7 @@ function Invoke-InteractiveSetup {
 
 function Invoke-TemplateSelect {
     $templates = Get-ChildItem -LiteralPath $global:Settings.TemplateDir -Filter "*.psd1" | Where-Object { $_.Name -notmatch "^config.*\.psd1$" }
-    if (-not $templates) { Write-Log "テンプレートファイルが見つかりませぬ..."; Read-Host "何かキーを押して戻る"; return $null }
+    if (-not $templates) { Write-Log "テンプレートファイルが見つかりませぬ..."; $null = Read-Host "何かキーを押して戻る"; return $null }
     $templateNames = $templates | ForEach-Object { $_.BaseName }
     $selectedIndex = Show-Menu -Title "使用するテンプレートを選択してください。" -Choices $templateNames
     if ($selectedIndex -lt 0) { return $null }

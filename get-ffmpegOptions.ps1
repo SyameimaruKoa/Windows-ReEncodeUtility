@@ -529,7 +529,7 @@ function Get-EncoderSettings {
                 Write-Host "`n  ⚠ 警告: libaom-av1は非常に低速です。" -ForegroundColor Yellow
                 Write-Host "  エンコード時間がlibsvtav1の10倍以上かかる場合があります。" -ForegroundColor Yellow
                 Write-Host "  品質を最優先する場合にのみ推奨します。`n" -ForegroundColor Yellow
-                Read-Host "  Enterキーで続行"
+                $null = Read-Host "  Enterキーで続行"
                 # マルチスレッド設定: 行ベース並列化 + タイル分割
                 $baseEncoder += " -row-mt 1 -tiles 2x2"
                 $qPresets = [ordered]@{ "標準 (CRF:54)" = "-crf 54 -b:v 0"; "高品質 (CRF:47)" = "-crf 47 -b:v 0"; "低品質 (CRF:61)" = "-crf 61 -b:v 0"; "カスタム品質 (CRF)" = "-crf {val} -b:v 0" }
