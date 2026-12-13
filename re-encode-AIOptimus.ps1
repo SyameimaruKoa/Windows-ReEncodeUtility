@@ -1495,6 +1495,15 @@ function Resolve-VideoFilterPipeline {
             Write-Log '16-bit RGBフィルター: 8-bitへの変換を防ぐためCPUデコードを使用' -Level 'DEBUG'
         }
         $result.HwAccelOption = ''
+        # HWエンコーダは16-bit RGBを受け付けないため、フィルター末尾で8-bitへ変換する。
+        # 明示的な10-bit指定 (-pix_fmt p010le等) がある場合はそちらを優先する。
+        if ($VideoOptions -match '-c:v(?::\w+)?\s+\S+_(nvenc|qsv|amf|mf|vaapi|vulkan|d3d12va)\b' -and
+            $VideoOptions -notmatch '-pix_fmt\s+(p010|p016)' -and
+            $VideoFilter -notmatch '(?:^|,)format=(nv12|yuv420p|yuvj420p|p010le|p016le)(,hwupload)?\s*$') {
+            $tailFormat = if ($isVaapiEncode) { 'format=nv12,hwupload' } else { 'format=nv12' }
+            $result.Filter = "$VideoFilter,$tailFormat"
+            Write-Log "16-bit RGBフィルター: HWエンコーダ向けに末尾で$tailFormatへ変換" -Level 'DEBUG'
+        }
         return $result
     }
     if ($isVaapiEncode -and -not $HwAccelOption) {
@@ -3249,7 +3258,11 @@ function Start-MainProcess {
     $config = $null
     switch ($selectedMode) {
         0 { $config = Invoke-InteractiveSetup }
-        1 { $config = Invoke-TemplateSelect }
+        1 {
+            $global:MenuBackHandler = $true
+            $config = Invoke-TemplateSelect
+            $global:MenuBackHandler = $false
+        }
         2 {
             $global:MenuBackHandler = $true
             $config = Invoke-PlatformUploadSetup
@@ -3260,16 +3273,16 @@ function Start-MainProcess {
     }
     if (-not $config) {
         if ($global:CtrlCRequested) { return }
-        if ($global:MenuNav -eq 'allback') {
-            # Delete: 最初のモード選択へ戻る
+        if ($global:MenuNav -eq 'allback' -or $global:MenuNav -eq 'back') {
+            # Delete／Backspace／テンプレート無し: 最初のモード選択へ戻る
             $global:MenuNav = ''
             continue
         }
         Write-Log "設定がキャンセルされたため、処理を中断します。"; return
     }
     if (-not (Invoke-TemplateOptions -Config $config)) {
-        if ($global:MenuNav -eq 'allback') {
-            # Delete: モード選択まで戻る
+        if ($global:MenuNav -eq 'allback' -or $global:MenuNav -eq 'back') {
+            # Delete／Backspace: モード選択まで戻る
             $global:MenuNav = ''
             continue
         }
@@ -3354,7 +3367,7 @@ function Invoke-InteractiveSetup {
 
 function Invoke-TemplateSelect {
     $templates = Get-ChildItem -LiteralPath $global:Settings.TemplateDir -Filter "*.psd1" | Where-Object { $_.Name -notmatch "^config.*\.psd1$" }
-    if (-not $templates) { Write-Log "テンプレートファイルが見つかりませぬ..."; $null = Read-Host "何かキーを押して戻る"; return $null }
+    if (-not $templates) { Write-Log "テンプレートファイルが見つかりませぬ..."; $null = Read-Host "何かキーを押して戻る"; $global:MenuNav = 'allback'; return $null }
     $templateNames = $templates | ForEach-Object { $_.BaseName }
     $selectedIndex = Show-Menu -Title "使用するテンプレートを選択してください。" -Choices $templateNames
     if ($selectedIndex -lt 0) { return $null }
