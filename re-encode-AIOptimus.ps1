@@ -319,6 +319,30 @@ function Get-InputDuration {
     catch { return 0 }
 }
 
+function ConvertTo-CutSeconds {
+    # カット位置入力を秒へ変換する。解釈できない場合は $null。
+    # 対応形式: 00:01:15.000 / 01:15 / 75.5 (秒) / 4500f (フレーム、要fps)
+    param([string]$Value, [double]$Fps = 0)
+    $v = $Value.Trim()
+    if (-not $v) { return $null }
+    if ($v -match '^(\d+(?:\.\d+)?)f$') {
+        if ($Fps -le 0) { return $null }
+        return [double]$Matches[1] / $Fps
+    }
+    if ($v -match '^\d+(?:\.\d+)?$') {
+        return [double]::Parse($v, [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    if ($v -match '^(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$') {
+        $hours = if ($Matches[1]) { [double]$Matches[1] } else { 0 }
+        $minutes = [double]$Matches[2]
+        $seconds = [double]::Parse($Matches[3], [System.Globalization.CultureInfo]::InvariantCulture)
+        if ($seconds -ge 60) { return $null }
+        if ($Matches[1] -and $minutes -ge 60) { return $null }
+        return $hours * 3600 + $minutes * 60 + $seconds
+    }
+    return $null
+}
+
 function Test-IsInterlaced {
     param([string[]]$Paths)
     foreach ($p in $Paths) {
@@ -3700,16 +3724,34 @@ function Invoke-EncodeFile {
             if (-not (Start-LosslessCut -Path @($InputFile) -Quiet)) {
                 Write-Log "LosslessCut が見つからないため、対話入力のみでカット位置を指定する。" -Level "WARN"
             }
-            $cutStart = Read-Host "開始位置 (例:00:01:15.000)"; $cutEnd = Read-Host "終了位置 (例:00:03:30.500)"
-            if ($cutStart -and $cutEnd) {
-                $cutInfo = "-ss $cutStart -to $cutEnd"; Write-Log "カット情報: 開始 $cutStart, 終了 $cutEnd"
-                try {
-                    $cutSeconds = ([TimeSpan]::Parse($cutEnd) - [TimeSpan]::Parse($cutStart)).TotalSeconds
-                    if ($cutSeconds -gt 0) { $effectiveDuration = $cutSeconds }
-                }
-                catch { Write-Log "カット位置を長さに変換できないため、元の長さで予測します。" -Level "WARN" }
+            $cutFps = 0
+            $cutRate = Get-PlatformSourceFrameRate -FilePath $InputFile
+            if ($cutRate -match '^(\d+)/(\d+)$' -and [double]$Matches[2] -gt 0) {
+                $cutFps = [double]$Matches[1] / [double]$Matches[2]
             }
-            else { Write-Log "カット位置が未入力のため、カットしません。" -Level "WARN" }
+            while ($true) {
+                $cutStart = Read-Host "開始位置 (例: 00:01:15.000 / 01:15 / 75.5秒 / 4500fフレーム、空欄でカット中止)"
+                if (-not $cutStart.Trim()) { Write-Log "カット位置が未入力のため、カットしません。" -Level "WARN"; break }
+                $cutEnd = Read-Host "終了位置 (例: 00:03:30.500 / 03:30 / 210.5秒 / 12600fフレーム、空欄でカット中止)"
+                if (-not $cutEnd.Trim()) { Write-Log "カット位置が未入力のため、カットしません。" -Level "WARN"; break }
+                $cutStartSec = ConvertTo-CutSeconds -Value $cutStart -Fps $cutFps
+                $cutEndSec = ConvertTo-CutSeconds -Value $cutEnd -Fps $cutFps
+                $cutValid = ($null -ne $cutStartSec -and $null -ne $cutEndSec -and
+                    $cutStartSec -ge 0 -and $cutEndSec -gt $cutStartSec -and
+                    ($inputDuration -le 0 -or ($cutStartSec -lt $inputDuration -and $cutEndSec -le $inputDuration + 0.5)))
+                if (-not $cutValid) {
+                    $durationText = [TimeSpan]::FromSeconds($inputDuration).ToString("hh\:mm\:ss")
+                    Write-Host "カット位置が不正です (開始: $cutStart / 終了: $cutEnd / 入力の長さ: $durationText)。入力し直してください。" -ForegroundColor Yellow
+                    continue
+                }
+                $invariant = [System.Globalization.CultureInfo]::InvariantCulture
+                $cutInfo = "-ss $($cutStartSec.ToString('0.000', $invariant)) -to $($cutEndSec.ToString('0.000', $invariant))"
+                $effectiveDuration = $cutEndSec - $cutStartSec
+                $cutStartText = [TimeSpan]::FromSeconds($cutStartSec).ToString("hh\:mm\:ss\.fff")
+                $cutEndText = [TimeSpan]::FromSeconds($cutEndSec).ToString("hh\:mm\:ss\.fff")
+                Write-Log "カット情報: 開始 $cutStartText, 終了 $cutEndText"
+                break
+            }
         }
 
         # --- 外部エンコーダーによる先行音声エンコード ---
@@ -3748,9 +3790,10 @@ function Invoke-EncodeFile {
                     }
                     
                     $result = Invoke-ExternalProcess -FilePath $encPath -Arguments $encArgs -Label "$($audioEncType)でエンコード処理中..."
-                    if ($result.ExitCode -eq 0) { $audioOptions = "" } 
+                    if ($result.ExitCode -eq 0 -and (Test-Path -LiteralPath $tempAudioOutFile) -and (Get-Item -LiteralPath $tempAudioOutFile).Length -gt 0) { $audioOptions = "" }
                     else {
-                        $fb = Invoke-AudioEncoderFallback -InputFile $InputFile -ContainerExtension $Config.Extension -Reason "$($audioEncType)失敗 (終了コード: $($result.ExitCode))。"
+                        $audioFailReason = if ($result.ExitCode -eq 0) { "$($audioEncType)の出力音声が空です。" } else { "$($audioEncType)失敗 (終了コード: $($result.ExitCode))。" }
+                        $fb = Invoke-AudioEncoderFallback -InputFile $InputFile -ContainerExtension $Config.Extension -Reason $audioFailReason
                         $audioOptions = $fb.Options
                         $sourceAudioBitrateKbps = $fb.BitrateKbps
                         $tempAudioOutFile = ""
