@@ -320,27 +320,14 @@ function Get-InputDuration {
 }
 
 function ConvertTo-CutSeconds {
-    # カット位置入力を秒へ変換する。解釈できない場合は $null。
-    # 対応形式: 00:01:15.000 / 01:15 / 75.5 (秒) / 4500f (フレーム、要fps)
-    param([string]$Value, [double]$Fps = 0)
+    # カット位置が hh:mm:ss(.fff) 形式かを検証し、秒へ変換する。形式が違う場合は $null。
+    param([string]$Value)
     $v = $Value.Trim()
-    if (-not $v) { return $null }
-    if ($v -match '^(\d+(?:\.\d+)?)f$') {
-        if ($Fps -le 0) { return $null }
-        return [double]$Matches[1] / $Fps
-    }
-    if ($v -match '^\d+(?:\.\d+)?$') {
-        return [double]::Parse($v, [System.Globalization.CultureInfo]::InvariantCulture)
-    }
-    if ($v -match '^(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$') {
-        $hours = if ($Matches[1]) { [double]$Matches[1] } else { 0 }
-        $minutes = [double]$Matches[2]
-        $seconds = [double]::Parse($Matches[3], [System.Globalization.CultureInfo]::InvariantCulture)
-        if ($seconds -ge 60) { return $null }
-        if ($Matches[1] -and $minutes -ge 60) { return $null }
-        return $hours * 3600 + $minutes * 60 + $seconds
-    }
-    return $null
+    if ($v -notmatch '^(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)$') { return $null }
+    $hours = [double]$Matches[1]
+    $minutes = [double]$Matches[2]
+    $seconds = [double]::Parse($Matches[3], [System.Globalization.CultureInfo]::InvariantCulture)
+    return $hours * 3600 + $minutes * 60 + $seconds
 }
 
 function Test-IsInterlaced {
@@ -3724,32 +3711,24 @@ function Invoke-EncodeFile {
             if (-not (Start-LosslessCut -Path @($InputFile) -Quiet)) {
                 Write-Log "LosslessCut が見つからないため、対話入力のみでカット位置を指定する。" -Level "WARN"
             }
-            $cutFps = 0
-            $cutRate = Get-PlatformSourceFrameRate -FilePath $InputFile
-            if ($cutRate -match '^(\d+)/(\d+)$' -and [double]$Matches[2] -gt 0) {
-                $cutFps = [double]$Matches[1] / [double]$Matches[2]
-            }
             while ($true) {
-                $cutStart = Read-Host "開始位置 (例: 00:01:15.000 / 01:15 / 75.5秒 / 4500fフレーム、空欄でカット中止)"
-                if (-not $cutStart.Trim()) { Write-Log "カット位置が未入力のため、カットしません。" -Level "WARN"; break }
-                $cutEnd = Read-Host "終了位置 (例: 00:03:30.500 / 03:30 / 210.5秒 / 12600fフレーム、空欄でカット中止)"
-                if (-not $cutEnd.Trim()) { Write-Log "カット位置が未入力のため、カットしません。" -Level "WARN"; break }
-                $cutStartSec = ConvertTo-CutSeconds -Value $cutStart -Fps $cutFps
-                $cutEndSec = ConvertTo-CutSeconds -Value $cutEnd -Fps $cutFps
+                $cutStart = (Read-Host "開始位置 (形式: hh:mm:ss.fff 例: 00:01:15.000、空欄でカット中止)").Trim()
+                if (-not $cutStart) { Write-Log "カット位置が未入力のため、カットしません。" -Level "WARN"; break }
+                $cutEnd = (Read-Host "終了位置 (形式: hh:mm:ss.fff 例: 00:03:30.500、空欄でカット中止)").Trim()
+                if (-not $cutEnd) { Write-Log "カット位置が未入力のため、カットしません。" -Level "WARN"; break }
+                $cutStartSec = ConvertTo-CutSeconds -Value $cutStart
+                $cutEndSec = ConvertTo-CutSeconds -Value $cutEnd
                 $cutValid = ($null -ne $cutStartSec -and $null -ne $cutEndSec -and
                     $cutStartSec -ge 0 -and $cutEndSec -gt $cutStartSec -and
                     ($inputDuration -le 0 -or ($cutStartSec -lt $inputDuration -and $cutEndSec -le $inputDuration + 0.5)))
                 if (-not $cutValid) {
                     $durationText = [TimeSpan]::FromSeconds($inputDuration).ToString("hh\:mm\:ss")
-                    Write-Host "カット位置が不正です (開始: $cutStart / 終了: $cutEnd / 入力の長さ: $durationText)。入力し直してください。" -ForegroundColor Yellow
+                    Write-Host "カット位置が不正です (形式: hh:mm:ss.fff / 開始: $cutStart / 終了: $cutEnd / 入力の長さ: $durationText)。入力し直してください。" -ForegroundColor Yellow
                     continue
                 }
-                $invariant = [System.Globalization.CultureInfo]::InvariantCulture
-                $cutInfo = "-ss $($cutStartSec.ToString('0.000', $invariant)) -to $($cutEndSec.ToString('0.000', $invariant))"
+                $cutInfo = "-ss $cutStart -to $cutEnd"
                 $effectiveDuration = $cutEndSec - $cutStartSec
-                $cutStartText = [TimeSpan]::FromSeconds($cutStartSec).ToString("hh\:mm\:ss\.fff")
-                $cutEndText = [TimeSpan]::FromSeconds($cutEndSec).ToString("hh\:mm\:ss\.fff")
-                Write-Log "カット情報: 開始 $cutStartText, 終了 $cutEndText"
+                Write-Log "カット情報: 開始 $cutStart, 終了 $cutEnd"
                 break
             }
         }
