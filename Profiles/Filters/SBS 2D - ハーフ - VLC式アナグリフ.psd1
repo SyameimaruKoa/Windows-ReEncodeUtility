@@ -11,7 +11,7 @@
 </En>
 <En>
 <S N="Key">AdditionalVF</S>
-<S N="Value">split=2[left][right];[left]crop=iw/2:ih:0:0,format=gbrp16le[left_eye];[right]crop=iw/2:ih:iw/2:0,format=gbrp16le[right_eye];[left_eye][right_eye]blend=c0_expr=&apos;B&apos;:c1_expr=&apos;B&apos;:c2_expr=&apos;A&apos;,scale=iw*2:ih:flags=lanczos,setsar=1</S>
+<S N="Value">split=2[left][right];[left]crop=iw/2:ih:0:0,format=gbrp16le,extractplanes=r[left_r];[right]crop=iw/2:ih:iw/2:0,format=gbrp16le,extractplanes=g+b[right_g][right_b];[right_g][right_b][left_r]mergeplanes=0x001020:gbrp16le,scale=iw*2:ih:flags=lanczos,setsar=1</S>
 </En>
 <En>
 <S N="Key">AdditionalArgs</S>
