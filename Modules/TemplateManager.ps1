@@ -178,7 +178,18 @@ function Invoke-TemplateOptions {
             '従来形式（一体型）のテンプレートを保存する'
         )
         if (-not $Config.PlatformMode) { $choices += 'エンコードテンプレートを読み込む' }
+        $cutIndex = -99
+        if (-not $Config.IsSplitMode) {
+            $cutIndex = $choices.Count
+            $cutLabel = if ($Config.Cut -eq 'Yes') { 'する' } else { 'しない' }
+            $choices += "動画をカットする (LosslessCutを使用 / 現在: $cutLabel)"
+        }
         $index = Show-Menu -Title "共通テンプレート設定（Escで終了 / Backspaceで一つ戻る / Deleteで最初へ）`n映像フィルター: $($Config.AdditionalVF)" -Choices $choices
+        if ($index -eq $cutIndex) {
+            $Config.Cut = if ($Config.Cut -eq 'Yes') { 'No' } else { 'Yes' }
+            Write-Log "カット設定: $($Config.Cut)"
+            continue
+        }
         switch ($index) {
             0 { return $true }
             1 { Use-FilterTemplate -Config $Config }

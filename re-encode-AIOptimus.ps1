@@ -3683,6 +3683,7 @@ function Invoke-EncodeFile {
         }
 
         $cutInfo = ""; $useFfmpegMetadata = $false
+        $effectiveDuration = $inputDuration
         $ffmpegMetadataFile = Join-Path $tempDir "ffmpeg_metadata.txt"
         $splitOptions = [System.StringSplitOptions]::RemoveEmptyEntries
         $passLogBase = ""
@@ -3700,7 +3701,14 @@ function Invoke-EncodeFile {
                 Write-Log "LosslessCut が見つからないため、対話入力のみでカット位置を指定する。" -Level "WARN"
             }
             $cutStart = Read-Host "開始位置 (例:00:01:15.000)"; $cutEnd = Read-Host "終了位置 (例:00:03:30.500)"
-            if ($cutStart -and $cutEnd) { $cutInfo = "-ss $cutStart -to $cutEnd"; Write-Log "カット情報: 開始 $cutStart, 終了 $cutEnd" }
+            if ($cutStart -and $cutEnd) {
+                $cutInfo = "-ss $cutStart -to $cutEnd"; Write-Log "カット情報: 開始 $cutStart, 終了 $cutEnd"
+                try {
+                    $cutSeconds = ([TimeSpan]::Parse($cutEnd) - [TimeSpan]::Parse($cutStart)).TotalSeconds
+                    if ($cutSeconds -gt 0) { $effectiveDuration = $cutSeconds }
+                }
+                catch { Write-Log "カット位置を長さに変換できないため、元の長さで予測します。" -Level "WARN" }
+            }
             else { Write-Log "カット位置が未入力のため、カットしません。" -Level "WARN" }
         }
 
@@ -3760,10 +3768,10 @@ function Invoke-EncodeFile {
             if ($Config.QualityMode -eq "CRF") {
                 # CRFのみ (ビットレート上限なし) - 品質優先、サイズはエンコード後に確認
                 Write-Log "映像オプション: $currentVideoOptions"
-                $durationStr = [TimeSpan]::FromSeconds($inputDuration).ToString("hh\:mm\:ss")
+                $durationStr = [TimeSpan]::FromSeconds($effectiveDuration).ToString("hh\:mm\:ss")
                 Write-Log "========= ファイルサイズ情報 =========" -NoTimestamp
                 Write-Log "プラットフォーム    : $($Config.PlatformName) (上限: $sizeDisp)"
-                Write-Log "入力ファイル長      : $durationStr ($([math]::Round($inputDuration))秒)"
+                Write-Log "入力ファイル長      : $durationStr ($([math]::Round($effectiveDuration))秒)$(if ($cutInfo) { ' (カット後)' })"
                 Write-Log "品質方式            : CRF $($Config.QualityValue) (ビットレート上限なし)"
                 Write-Log "※エンコード後にファイルサイズを確認してください"
                 Write-Log ""
@@ -3774,7 +3782,7 @@ function Invoke-EncodeFile {
                 $actualAudioKbps = 0
                 $audioBrSource = ""
                 if ($tempAudioOutFile -and (Test-Path -LiteralPath $tempAudioOutFile)) {
-                    $actualAudioKbps = Get-AudioBitrateFromFile -AudioFilePath $tempAudioOutFile -DurationSeconds $inputDuration
+                    $actualAudioKbps = Get-AudioBitrateFromFile -AudioFilePath $tempAudioOutFile -DurationSeconds $effectiveDuration
                     $audioBrSource = "実測"
                     Write-Log "音声ファイル実測: $tempAudioOutFile ($([math]::Round((Get-Item $tempAudioOutFile).Length / 1KB)) KB / ${actualAudioKbps} kbps)" -Level "DEBUG"
                 }
@@ -3809,17 +3817,17 @@ function Invoke-EncodeFile {
                     "VP9" { $marginFactor = 0.88 }
                     default { $marginFactor = 0.92 }
                 }
-                $targetBitrateKbps = Get-TargetBitrateKbps -MaxFileSizeMB $Config.MaxFileSizeMB -DurationSeconds $inputDuration -AudioBitrateKbps $actualAudioKbps -MarginFactor $marginFactor
+                $targetBitrateKbps = Get-TargetBitrateKbps -MaxFileSizeMB $Config.MaxFileSizeMB -DurationSeconds $effectiveDuration -AudioBitrateKbps $actualAudioKbps -MarginFactor $marginFactor
                 $currentVideoOptions = Build-PlatformVideoOptions -HW $Config.HWEncoder -Codec $Config.CodecName -QualityMode $Config.QualityMode -QualityValue $Config.QualityValue -Preset $Config.PresetValue -MaxrateKbps $targetBitrateKbps -SpecificEncoder $specificEnc
                 $currentVideoOptions = Add-ChipOnlyToVideo -VideoOptions $currentVideoOptions -ChipOnly ([bool]$Config.ChipPreferred)
                 Write-Log "映像オプション (自動計算): $currentVideoOptions"
 
                 # ファイルサイズ予測表示
                 $audioBrDesc = if ($actualAudioKbps -eq 0) { "音声なし" } else { "音声${actualAudioKbps}kbps (${audioBrSource})" }
-                $durationStr = [TimeSpan]::FromSeconds($inputDuration).ToString("hh\:mm\:ss")
+                $durationStr = [TimeSpan]::FromSeconds($effectiveDuration).ToString("hh\:mm\:ss")
                 Write-Log "========= ファイルサイズ予測 =========" -NoTimestamp
                 Write-Log "プラットフォーム    : $($Config.PlatformName) (上限: $sizeDisp)"
-                Write-Log "入力ファイル長      : $durationStr ($([math]::Round($inputDuration))秒)"
+                Write-Log "入力ファイル長      : $durationStr ($([math]::Round($effectiveDuration))秒)$(if ($cutInfo) { ' (カット後)' })"
                 Write-Log "音声ビットレート    : ${actualAudioKbps} kbps (${audioBrSource})"
                 $isIntelVp9Vbr = ($Config.HWEncoder -eq "Intel" -and $Config.CodecName -eq "VP9" -and $Config.QualityMode -eq "CRF+Maxrate")
                 $isIntelHevcQvbr = ($Config.HWEncoder -eq "Intel" -and $Config.CodecName -eq "H.265" -and $Config.QualityMode -eq "CRF+Maxrate")
@@ -3897,11 +3905,11 @@ function Invoke-EncodeFile {
             if (Get-Command Invoke-EncodeWithFallback -ErrorAction SilentlyContinue) {
                 $pass1Result = Invoke-EncodeWithFallback -Arguments $pass1ArgString -HwAccelOption $pass1Pipeline.HwAccelOption `
                     -VideoFilter $pass1Pipeline.Filter -VideoOptions $pass1VideoOptions `
-                    -DurationSeconds $inputDuration -Label '2pass 1st pass'
+                    -DurationSeconds $effectiveDuration -Label '2pass 1st pass'
                 if ($pass1Result.Tier -eq 'NoHwAccel') { $HwAccelOption = "" }
             }
             else {
-                $pass1Result = Invoke-QsvEncodeWithDepthFallback -Arguments $pass1ArgString -DurationSeconds $inputDuration
+                $pass1Result = Invoke-QsvEncodeWithDepthFallback -Arguments $pass1ArgString -DurationSeconds $effectiveDuration
             }
             if ($pass1Result.ExitCode -ne 0) {
                 Write-Log "2pass 1st pass 失敗 (終了コード: $($pass1Result.ExitCode))" -Level "ERROR"
@@ -3977,11 +3985,11 @@ function Invoke-EncodeFile {
         if (Get-Command Invoke-EncodeWithFallback -ErrorAction SilentlyContinue) {
             $result = Invoke-EncodeWithFallback -Arguments $finalArgString -HwAccelOption $effectiveHwAccelOption `
                 -VideoFilter $filterPipeline.Filter -VideoOptions $currentVideoOptions `
-                -DurationSeconds $inputDuration -Label '本エンコード'
+                -DurationSeconds $effectiveDuration -Label '本エンコード'
             if ($result.Tier -eq 'NoHwAccel') { $HwAccelOption = "" }
         }
         else {
-            $result = Invoke-QsvEncodeWithDepthFallback -Arguments $finalArgString -DurationSeconds $inputDuration
+            $result = Invoke-QsvEncodeWithDepthFallback -Arguments $finalArgString -DurationSeconds $effectiveDuration
         }
 
         if ($isHevcQvbrEncode) {
