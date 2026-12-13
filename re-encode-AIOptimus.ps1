@@ -175,6 +175,15 @@ else {
     Write-Host "[WARN] Modules\TelecineDetector.ps1 が見つからないため、3:2判定は従来の検出にフォールバックします。" -ForegroundColor Yellow
 }
 
+# --- 中間ファイル／チップ優先共通モジュール ---
+$intermediateHardwarePath = Join-Path $global:ScriptDir 'Modules\IntermediateHardware.ps1'
+if (Test-Path -LiteralPath $intermediateHardwarePath) {
+    . $intermediateHardwarePath
+}
+else {
+    Write-Host "[WARN] Modules\IntermediateHardware.ps1 が見つからないため、プラットフォーム向け・中間ファイルのHW設定が使えません。" -ForegroundColor Yellow
+}
+
 # --- 依存スクリプトの確認 ---
 $optionsScriptPath = Join-Path $global:ScriptDir "get-ffmpegOptions.ps1"
 if (-not (Test-Path $optionsScriptPath)) {
@@ -308,6 +317,17 @@ function Get-InputDuration {
         return [double]$durationStr
     }
     catch { return 0 }
+}
+
+function ConvertTo-CutSeconds {
+    # カット位置が hh:mm:ss(.fff) 形式かを検証し、秒へ変換する。形式が違う場合は $null。
+    param([string]$Value)
+    $v = $Value.Trim()
+    if ($v -notmatch '^(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)$') { return $null }
+    $hours = [double]$Matches[1]
+    $minutes = [double]$Matches[2]
+    $seconds = [double]::Parse($Matches[3], [System.Globalization.CultureInfo]::InvariantCulture)
+    return $hours * 3600 + $minutes * 60 + $seconds
 }
 
 function Test-IsInterlaced {
@@ -1486,6 +1506,15 @@ function Resolve-VideoFilterPipeline {
             Write-Log '16-bit RGBフィルター: 8-bitへの変換を防ぐためCPUデコードを使用' -Level 'DEBUG'
         }
         $result.HwAccelOption = ''
+        # HWエンコーダは16-bit RGBを受け付けないため、フィルター末尾で8-bitへ変換する。
+        # 明示的な10-bit指定 (-pix_fmt p010le等) がある場合はそちらを優先する。
+        if ($VideoOptions -match '-c:v(?::\w+)?\s+\S+_(nvenc|qsv|amf|mf|vaapi|vulkan|d3d12va)\b' -and
+            $VideoOptions -notmatch '-pix_fmt\s+(p010|p016)' -and
+            $VideoFilter -notmatch '(?:^|,)format=(nv12|yuv420p|yuvj420p|p010le|p016le)(,hwupload)?\s*$') {
+            $tailFormat = if ($isVaapiEncode) { 'format=nv12,hwupload' } else { 'format=nv12' }
+            $result.Filter = "$VideoFilter,$tailFormat"
+            Write-Log "16-bit RGBフィルター: HWエンコーダ向けに末尾で$tailFormatへ変換" -Level 'DEBUG'
+        }
         return $result
     }
     if ($isVaapiEncode -and -not $HwAccelOption) {
@@ -2359,13 +2388,13 @@ function Invoke-PlatformDetailedSetup {
             Write-Host "`n  ⚠ 警告: libaom-av1は非常に低速です。" -ForegroundColor Yellow
             Write-Host "  エンコード時間がlibsvtav1の10倍以上かかる場合があります。" -ForegroundColor Yellow
             Write-Host "  マルチスレッド設定: -row-mt 1 -tiles 2x2 (自動適用)`n" -ForegroundColor Yellow
-            Read-Host "  Enterキーで続行"
+            $null = Read-Host "  Enterキーで続行"
         }
         elseif ($specificEncoder -eq "rav1e") {
             Write-Host "`n  ℹ rav1eはlibsvtav1より低速ですが、libaom-av1よりは高速です。" -ForegroundColor Cyan
             Write-Host "  マルチスレッド設定: -tiles 4 (自動適用)" -ForegroundColor Cyan
             Write-Host "  ※ CRF+Maxrateモードでは品質指定なしのビットレートモードで動作します。`n" -ForegroundColor Cyan
-            Read-Host "  Enterキーで続行"
+            $null = Read-Host "  Enterキーで続行"
         }
     }
 
@@ -3240,7 +3269,11 @@ function Start-MainProcess {
     $config = $null
     switch ($selectedMode) {
         0 { $config = Invoke-InteractiveSetup }
-        1 { $config = Invoke-TemplateSelect }
+        1 {
+            $global:MenuBackHandler = $true
+            $config = Invoke-TemplateSelect
+            $global:MenuBackHandler = $false
+        }
         2 {
             $global:MenuBackHandler = $true
             $config = Invoke-PlatformUploadSetup
@@ -3251,16 +3284,16 @@ function Start-MainProcess {
     }
     if (-not $config) {
         if ($global:CtrlCRequested) { return }
-        if ($global:MenuNav -eq 'allback') {
-            # Delete: 最初のモード選択へ戻る
+        if ($global:MenuNav -eq 'allback' -or $global:MenuNav -eq 'back') {
+            # Delete／Backspace／テンプレート無し: 最初のモード選択へ戻る
             $global:MenuNav = ''
             continue
         }
         Write-Log "設定がキャンセルされたため、処理を中断します。"; return
     }
     if (-not (Invoke-TemplateOptions -Config $config)) {
-        if ($global:MenuNav -eq 'allback') {
-            # Delete: モード選択まで戻る
+        if ($global:MenuNav -eq 'allback' -or $global:MenuNav -eq 'back') {
+            # Delete／Backspace: モード選択まで戻る
             $global:MenuNav = ''
             continue
         }
@@ -3345,7 +3378,7 @@ function Invoke-InteractiveSetup {
 
 function Invoke-TemplateSelect {
     $templates = Get-ChildItem -LiteralPath $global:Settings.TemplateDir -Filter "*.psd1" | Where-Object { $_.Name -notmatch "^config.*\.psd1$" }
-    if (-not $templates) { Write-Log "テンプレートファイルが見つかりませぬ..."; Read-Host "何かキーを押して戻る"; return $null }
+    if (-not $templates) { Write-Log "テンプレートファイルが見つかりませぬ..."; $null = Read-Host "何かキーを押して戻る"; $global:MenuNav = 'allback'; return $null }
     $templateNames = $templates | ForEach-Object { $_.BaseName }
     $selectedIndex = Show-Menu -Title "使用するテンプレートを選択してください。" -Choices $templateNames
     if ($selectedIndex -lt 0) { return $null }
@@ -3661,6 +3694,7 @@ function Invoke-EncodeFile {
         }
 
         $cutInfo = ""; $useFfmpegMetadata = $false
+        $effectiveDuration = $inputDuration
         $ffmpegMetadataFile = Join-Path $tempDir "ffmpeg_metadata.txt"
         $splitOptions = [System.StringSplitOptions]::RemoveEmptyEntries
         $passLogBase = ""
@@ -3677,9 +3711,26 @@ function Invoke-EncodeFile {
             if (-not (Start-LosslessCut -Path @($InputFile) -Quiet)) {
                 Write-Log "LosslessCut が見つからないため、対話入力のみでカット位置を指定する。" -Level "WARN"
             }
-            $cutStart = Read-Host "開始位置 (例:00:01:15.000)"; $cutEnd = Read-Host "終了位置 (例:00:03:30.500)"
-            if ($cutStart -and $cutEnd) { $cutInfo = "-ss $cutStart -to $cutEnd"; Write-Log "カット情報: 開始 $cutStart, 終了 $cutEnd" }
-            else { Write-Log "カット位置が未入力のため、カットしません。" -Level "WARN" }
+            while ($true) {
+                $cutStart = (Read-Host "開始位置 (形式: hh:mm:ss.fff 例: 00:01:15.000、空欄でカット中止)").Trim()
+                if (-not $cutStart) { Write-Log "カット位置が未入力のため、カットしません。" -Level "WARN"; break }
+                $cutEnd = (Read-Host "終了位置 (形式: hh:mm:ss.fff 例: 00:03:30.500、空欄でカット中止)").Trim()
+                if (-not $cutEnd) { Write-Log "カット位置が未入力のため、カットしません。" -Level "WARN"; break }
+                $cutStartSec = ConvertTo-CutSeconds -Value $cutStart
+                $cutEndSec = ConvertTo-CutSeconds -Value $cutEnd
+                $cutValid = ($null -ne $cutStartSec -and $null -ne $cutEndSec -and
+                    $cutStartSec -ge 0 -and $cutEndSec -gt $cutStartSec -and
+                    ($inputDuration -le 0 -or ($cutStartSec -lt $inputDuration -and $cutEndSec -le $inputDuration + 0.5)))
+                if (-not $cutValid) {
+                    $durationText = [TimeSpan]::FromSeconds($inputDuration).ToString("hh\:mm\:ss")
+                    Write-Host "カット位置が不正です (形式: hh:mm:ss.fff / 開始: $cutStart / 終了: $cutEnd / 入力の長さ: $durationText)。入力し直してください。" -ForegroundColor Yellow
+                    continue
+                }
+                $cutInfo = "-ss $cutStart -to $cutEnd"
+                $effectiveDuration = $cutEndSec - $cutStartSec
+                Write-Log "カット情報: 開始 $cutStart, 終了 $cutEnd"
+                break
+            }
         }
 
         # --- 外部エンコーダーによる先行音声エンコード ---
@@ -3718,9 +3769,10 @@ function Invoke-EncodeFile {
                     }
                     
                     $result = Invoke-ExternalProcess -FilePath $encPath -Arguments $encArgs -Label "$($audioEncType)でエンコード処理中..."
-                    if ($result.ExitCode -eq 0) { $audioOptions = "" } 
+                    if ($result.ExitCode -eq 0 -and (Test-Path -LiteralPath $tempAudioOutFile) -and (Get-Item -LiteralPath $tempAudioOutFile).Length -gt 0) { $audioOptions = "" }
                     else {
-                        $fb = Invoke-AudioEncoderFallback -InputFile $InputFile -ContainerExtension $Config.Extension -Reason "$($audioEncType)失敗 (終了コード: $($result.ExitCode))。"
+                        $audioFailReason = if ($result.ExitCode -eq 0) { "$($audioEncType)の出力音声が空です。" } else { "$($audioEncType)失敗 (終了コード: $($result.ExitCode))。" }
+                        $fb = Invoke-AudioEncoderFallback -InputFile $InputFile -ContainerExtension $Config.Extension -Reason $audioFailReason
                         $audioOptions = $fb.Options
                         $sourceAudioBitrateKbps = $fb.BitrateKbps
                         $tempAudioOutFile = ""
@@ -3738,10 +3790,10 @@ function Invoke-EncodeFile {
             if ($Config.QualityMode -eq "CRF") {
                 # CRFのみ (ビットレート上限なし) - 品質優先、サイズはエンコード後に確認
                 Write-Log "映像オプション: $currentVideoOptions"
-                $durationStr = [TimeSpan]::FromSeconds($inputDuration).ToString("hh\:mm\:ss")
+                $durationStr = [TimeSpan]::FromSeconds($effectiveDuration).ToString("hh\:mm\:ss")
                 Write-Log "========= ファイルサイズ情報 =========" -NoTimestamp
                 Write-Log "プラットフォーム    : $($Config.PlatformName) (上限: $sizeDisp)"
-                Write-Log "入力ファイル長      : $durationStr ($([math]::Round($inputDuration))秒)"
+                Write-Log "入力ファイル長      : $durationStr ($([math]::Round($effectiveDuration))秒)$(if ($cutInfo) { ' (カット後)' })"
                 Write-Log "品質方式            : CRF $($Config.QualityValue) (ビットレート上限なし)"
                 Write-Log "※エンコード後にファイルサイズを確認してください"
                 Write-Log ""
@@ -3752,7 +3804,7 @@ function Invoke-EncodeFile {
                 $actualAudioKbps = 0
                 $audioBrSource = ""
                 if ($tempAudioOutFile -and (Test-Path -LiteralPath $tempAudioOutFile)) {
-                    $actualAudioKbps = Get-AudioBitrateFromFile -AudioFilePath $tempAudioOutFile -DurationSeconds $inputDuration
+                    $actualAudioKbps = Get-AudioBitrateFromFile -AudioFilePath $tempAudioOutFile -DurationSeconds $effectiveDuration
                     $audioBrSource = "実測"
                     Write-Log "音声ファイル実測: $tempAudioOutFile ($([math]::Round((Get-Item $tempAudioOutFile).Length / 1KB)) KB / ${actualAudioKbps} kbps)" -Level "DEBUG"
                 }
@@ -3787,17 +3839,17 @@ function Invoke-EncodeFile {
                     "VP9" { $marginFactor = 0.88 }
                     default { $marginFactor = 0.92 }
                 }
-                $targetBitrateKbps = Get-TargetBitrateKbps -MaxFileSizeMB $Config.MaxFileSizeMB -DurationSeconds $inputDuration -AudioBitrateKbps $actualAudioKbps -MarginFactor $marginFactor
+                $targetBitrateKbps = Get-TargetBitrateKbps -MaxFileSizeMB $Config.MaxFileSizeMB -DurationSeconds $effectiveDuration -AudioBitrateKbps $actualAudioKbps -MarginFactor $marginFactor
                 $currentVideoOptions = Build-PlatformVideoOptions -HW $Config.HWEncoder -Codec $Config.CodecName -QualityMode $Config.QualityMode -QualityValue $Config.QualityValue -Preset $Config.PresetValue -MaxrateKbps $targetBitrateKbps -SpecificEncoder $specificEnc
                 $currentVideoOptions = Add-ChipOnlyToVideo -VideoOptions $currentVideoOptions -ChipOnly ([bool]$Config.ChipPreferred)
                 Write-Log "映像オプション (自動計算): $currentVideoOptions"
 
                 # ファイルサイズ予測表示
                 $audioBrDesc = if ($actualAudioKbps -eq 0) { "音声なし" } else { "音声${actualAudioKbps}kbps (${audioBrSource})" }
-                $durationStr = [TimeSpan]::FromSeconds($inputDuration).ToString("hh\:mm\:ss")
+                $durationStr = [TimeSpan]::FromSeconds($effectiveDuration).ToString("hh\:mm\:ss")
                 Write-Log "========= ファイルサイズ予測 =========" -NoTimestamp
                 Write-Log "プラットフォーム    : $($Config.PlatformName) (上限: $sizeDisp)"
-                Write-Log "入力ファイル長      : $durationStr ($([math]::Round($inputDuration))秒)"
+                Write-Log "入力ファイル長      : $durationStr ($([math]::Round($effectiveDuration))秒)$(if ($cutInfo) { ' (カット後)' })"
                 Write-Log "音声ビットレート    : ${actualAudioKbps} kbps (${audioBrSource})"
                 $isIntelVp9Vbr = ($Config.HWEncoder -eq "Intel" -and $Config.CodecName -eq "VP9" -and $Config.QualityMode -eq "CRF+Maxrate")
                 $isIntelHevcQvbr = ($Config.HWEncoder -eq "Intel" -and $Config.CodecName -eq "H.265" -and $Config.QualityMode -eq "CRF+Maxrate")
@@ -3875,11 +3927,11 @@ function Invoke-EncodeFile {
             if (Get-Command Invoke-EncodeWithFallback -ErrorAction SilentlyContinue) {
                 $pass1Result = Invoke-EncodeWithFallback -Arguments $pass1ArgString -HwAccelOption $pass1Pipeline.HwAccelOption `
                     -VideoFilter $pass1Pipeline.Filter -VideoOptions $pass1VideoOptions `
-                    -DurationSeconds $inputDuration -Label '2pass 1st pass'
+                    -DurationSeconds $effectiveDuration -Label '2pass 1st pass'
                 if ($pass1Result.Tier -eq 'NoHwAccel') { $HwAccelOption = "" }
             }
             else {
-                $pass1Result = Invoke-QsvEncodeWithDepthFallback -Arguments $pass1ArgString -DurationSeconds $inputDuration
+                $pass1Result = Invoke-QsvEncodeWithDepthFallback -Arguments $pass1ArgString -DurationSeconds $effectiveDuration
             }
             if ($pass1Result.ExitCode -ne 0) {
                 Write-Log "2pass 1st pass 失敗 (終了コード: $($pass1Result.ExitCode))" -Level "ERROR"
@@ -3955,11 +4007,11 @@ function Invoke-EncodeFile {
         if (Get-Command Invoke-EncodeWithFallback -ErrorAction SilentlyContinue) {
             $result = Invoke-EncodeWithFallback -Arguments $finalArgString -HwAccelOption $effectiveHwAccelOption `
                 -VideoFilter $filterPipeline.Filter -VideoOptions $currentVideoOptions `
-                -DurationSeconds $inputDuration -Label '本エンコード'
+                -DurationSeconds $effectiveDuration -Label '本エンコード'
             if ($result.Tier -eq 'NoHwAccel') { $HwAccelOption = "" }
         }
         else {
-            $result = Invoke-QsvEncodeWithDepthFallback -Arguments $finalArgString -DurationSeconds $inputDuration
+            $result = Invoke-QsvEncodeWithDepthFallback -Arguments $finalArgString -DurationSeconds $effectiveDuration
         }
 
         if ($isHevcQvbrEncode) {
