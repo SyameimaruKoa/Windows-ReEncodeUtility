@@ -451,7 +451,7 @@ function Get-EncoderSettings {
         
         if ($selectedHW -eq "NVIDIA") {
             # 実測基準: NVENC CQ 33 が CPU CRF28 と同等VMAF。標準を先頭にして既定選択にする。
-            $qPresets = [ordered]@{ "標準 (CQ:33)" = "-rc vbr -cq 33"; "高品質 (CQ:29)" = "-rc vbr -cq 29"; "高速 (CQ:37)" = "-rc vbr -cq 37"; "カスタム品質 (CQ)" = "-rc vbr -cq {val}"; "カスタムビットレート" = "-rc vbr -b:v {val}" }
+            $qPresets = [ordered]@{ "標準 (CQ:33)" = "-rc vbr -cq 33"; "高品質 (CQ:29)" = "-rc vbr -cq 29"; "低品質 (CQ:37)" = "-rc vbr -cq 37"; "カスタム品質 (CQ)" = "-rc vbr -cq {val}"; "カスタムビットレート" = "-rc vbr -b:v {val}" }
             $pPresets = [ordered]@{ "P1 (最速)" = "-preset p1"; "P2" = "-preset p2"; "P3" = "-preset p3"; "P4 (標準)" = "-preset p4"; "P5" = "-preset p5"; "P6" = "-preset p6"; "P7 (最高品質)" = "-preset p7" }
             $tPresets = [ordered]@{ "HQ (高品質)" = "-tune hq"; "LL (低遅延)" = "-tune ll"; "ULL (超低遅延)" = "-tune ull" }
             $videoSetting = Get-DetailedVideoOption -BaseEncoder $baseEncoder -QualityPresets $qPresets -PresetOptions $pPresets -TuneOptions $tPresets
