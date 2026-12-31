@@ -118,42 +118,72 @@ try {
     Assert-Equal $false $badProbe.Success '無効なエンコーダはプローブ失敗'
     Assert-Equal 'HwEncodeInit' $badProbe.Class '失敗クラスが分類された'
 
-    "== QSV QVBR 事前検出 =="
+    "== QVBR 事前検出 =="
     $qvbrArgs = '-hide_banner -loglevel verbose -y -i "in.mp4" -c:v h264_qsv -global_quality 29 -b:v 4627k -maxrate 4871k -bufsize 9742k "out.mp4"'
     $oldBugArgs = '-hide_banner -y -i "in.mp4" -c:v h264_qsv -global_quality 29 -maxrate 4871k -bufsize 9742k "out.mp4"'
     $icqArgs = '-hide_banner -y -i "in.mp4" -c:v h264_qsv -global_quality 29 "out.mp4"'
-    Assert-True (Test-QsvQvbrIntent -Arguments $qvbrArgs) 'QVBR引数を意図として検出'
-    Assert-True (Test-QsvQvbrIntent -Arguments $oldBugArgs) '-b:v欠落の旧引数も検出対象'
-    Assert-True (-not (Test-QsvQvbrIntent -Arguments $icqArgs)) 'maxrate無しICQは対象外'
-    Assert-True (-not (Test-QsvQvbrIntent -Arguments '-c:v h264_qsv -b:v 4627k -maxrate 4871k')) 'global_quality無しは対象外'
-    Assert-True (-not (Test-QsvQvbrIntent -Arguments '-c:v av1_qsv -global_quality 29 -maxrate 4871k')) 'av1_qsvは対象外'
-    Assert-Equal 'CQP' (Get-QsvRateControlMismatch -Arguments $oldBugArgs -StdErr '[h264_qsv @ 0] Using the constant quantization parameter (CQP) by default.') 'CQP落ち警告を検出'
-    Assert-Equal 'CQP' (Get-QsvRateControlMismatch -Arguments $qvbrArgs -StdErr 'RateControlMethod: CQP') '実稼働CQPを検出'
-    Assert-Equal $null (Get-QsvRateControlMismatch -Arguments $qvbrArgs -StdErr 'RateControlMethod: QVBR') '実稼働QVBRは一致'
-    Assert-Equal $null (Get-QsvRateControlMismatch -Arguments $qvbrArgs -StdErr 'Using the constant quality with VBR algorithm (QVBR) ratecontrol method') 'QVBR選択ログは一致'
-    Assert-Equal $null (Get-QsvRateControlMismatch -Arguments $icqArgs -StdErr 'Using the constant quantization parameter (CQP) by default.') 'ICQ引数では不一致にしない'
-    Assert-Equal $null (Get-QsvRateControlMismatch -Arguments $qvbrArgs -StdErr '') '判定材料なしは不一致にしない'
+    Assert-True (Test-QvbrIntent -Arguments $qvbrArgs) 'QVBR引数を意図として検出'
+    Assert-True (Test-QvbrIntent -Arguments $oldBugArgs) '-b:v欠落の旧引数も検出対象'
+    Assert-True (-not (Test-QvbrIntent -Arguments $icqArgs)) 'maxrate無しICQは対象外'
+    Assert-True (-not (Test-QvbrIntent -Arguments '-c:v h264_qsv -b:v 4627k -maxrate 4871k')) 'global_quality無しは対象外'
+    Assert-True (Test-QvbrIntent -Arguments '-c:v av1_qsv -global_quality 29 -b:v 4627k -maxrate 4871k') 'av1_qsvも検出対象'
+    Assert-True (Test-QvbrIntent -Arguments '-c:v vp9_qsv -global_quality 25 -b:v 4627k -maxrate 4871k') 'vp9_qsvも検出対象'
+    Assert-True (Test-QvbrIntent -Arguments '-c:v hevc_vaapi -global_quality 29 -b:v 4627k -maxrate 4871k') 'VAAPIも検出対象'
+    Assert-True (Test-QvbrIntent -Arguments '-c:v h264_amf -rc qvbr -qvbr_quality_level 28 -b:v 4627k -maxrate 4871k') 'AMF QVBRも検出対象'
+    Assert-True (-not (Test-QvbrIntent -Arguments '-c:v h264_amf -rc vbr_peak -b:v 4871k -maxrate 4871k')) 'AMF VBRは対象外'
+    Assert-Equal 'CQP' (Get-QvbrRateControlMismatch -Arguments $oldBugArgs -StdErr '[h264_qsv @ 0] Using the constant quantization parameter (CQP) by default.') 'CQP落ち警告を検出'
+    Assert-Equal 'CQP' (Get-QvbrRateControlMismatch -Arguments $qvbrArgs -StdErr 'RateControlMethod: CQP') '実稼働CQPを検出'
+    Assert-Equal $null (Get-QvbrRateControlMismatch -Arguments $qvbrArgs -StdErr 'RateControlMethod: QVBR') '実稼働QVBRは一致'
+    Assert-Equal 'CQP' (Get-QvbrRateControlMismatch -Arguments '-c:v hevc_vaapi -global_quality 29 -b:v 4627k -maxrate 4871k' -StdErr 'RC mode: CQP.') 'VAAPI実稼働CQPを検出'
+    Assert-Equal $null (Get-QvbrRateControlMismatch -Arguments '-c:v hevc_vaapi -global_quality 29 -b:v 4627k -maxrate 4871k' -StdErr 'RC mode: QVBR.') 'VAAPI実稼働QVBRは一致'
+    Assert-Equal $null (Get-QvbrRateControlMismatch -Arguments $qvbrArgs -StdErr 'Using the constant quality with VBR algorithm (QVBR) ratecontrol method') 'QVBR選択ログは一致'
+    Assert-Equal $null (Get-QvbrRateControlMismatch -Arguments $icqArgs -StdErr 'Using the constant quantization parameter (CQP) by default.') 'ICQ引数では不一致にしない'
+    Assert-Equal $null (Get-QvbrRateControlMismatch -Arguments $qvbrArgs -StdErr '') '判定材料なしは不一致にしない'
 
-    # 不一致時は本エンコードを実行せず中止すること（プローブと本実行を差し替えて確認）
+    "== QVBR→VBR変換 =="
+    $vbrConverted = Convert-QvbrToVbrArguments -ArgString $qvbrArgs
+    Assert-True ($vbrConverted -notmatch 'global_quality' -and $vbrConverted -match '-b:v 4627k -maxrate 4871k') 'QSV QVBR→VBR変換'
+    $amfConverted = Convert-QvbrToVbrArguments -ArgString '-c:v h264_amf -rc qvbr -qvbr_quality_level 28 -b:v 4627k -maxrate 4871k -quality balanced'
+    Assert-True ($amfConverted -match '-rc vbr_peak' -and $amfConverted -notmatch 'qvbr_quality_level') 'AMF QVBR→VBR変換'
+    $qvbrTiers = Get-FallbackArgumentTiers -Arguments $qvbrArgs -HwAccelOption ''
+    Assert-Equal 'RateControlFallback' $qvbrTiers[$qvbrTiers.Count - 1].Kind 'QVBR引数にはVBR代替階層が付く'
+
+    # 不一致時はVBR代替階層で本エンコードし、代替も検証できなければ中止すること
     $savedProbe = ${function:Test-EncodeConfiguration}
     $savedEncode = ${function:Invoke-QsvEncodeWithDepthFallback}
-    $script:FullEncodeCalled = $false
+    $script:FullEncodeArgs = ''
+    $script:VbrProbeSucceeds = $true
     try {
         function Test-EncodeConfiguration {
             param([string]$Arguments, [int]$Frames = 8)
-            return @{ Success = $false; StdErr = 'Using the constant quantization parameter (CQP) by default.'; Class = 'QsvRateControlMismatch'; ProbeArgs = $Arguments; RateControlMismatch = 'CQP' }
+            if ($Arguments -match 'global_quality') {
+                return @{ Success = $false; StdErr = 'Using the constant quantization parameter (CQP) by default.'; Class = 'QvbrRateControlMismatch'; ProbeArgs = $Arguments; RateControlMismatch = 'CQP' }
+            }
+            if ($script:VbrProbeSucceeds) {
+                return @{ Success = $true; StdErr = ''; Class = ''; ProbeArgs = $Arguments; RateControlMismatch = $null }
+            }
+            return @{ Success = $false; StdErr = 'Error initializing the encoder'; Class = 'HwEncodeInit'; ProbeArgs = $Arguments; RateControlMismatch = $null }
         }
         function Invoke-QsvEncodeWithDepthFallback {
             param([string]$Arguments, [double]$DurationSeconds = 0)
-            $script:FullEncodeCalled = $true
+            $script:FullEncodeArgs = $Arguments
             return @{ ExitCode = 0; StdErr = '' }
         }
         Clear-EncodeCapabilityCache
+        $fallbackResult = Invoke-EncodeWithFallback -Arguments $qvbrArgs -HwAccelOption '' -VideoFilter '' `
+            -VideoOptions '-c:v h264_qsv -global_quality 29 -b:v 4627k -maxrate 4871k -bufsize 9742k' -Label 'QVBR事前検出テスト'
+        Assert-Equal 0 $fallbackResult.ExitCode '不一致時はVBR代替で成功する'
+        Assert-Equal 'RateControlFallback' $fallbackResult.Tier 'VBR代替階層が採用される'
+        Assert-True ($script:FullEncodeArgs -notmatch 'global_quality') '本エンコードはVBR引数で実行される'
+
+        $script:VbrProbeSucceeds = $false
+        $script:FullEncodeArgs = ''
+        Clear-EncodeCapabilityCache
         $abortResult = Invoke-EncodeWithFallback -Arguments $qvbrArgs -HwAccelOption '' -VideoFilter '' `
             -VideoOptions '-c:v h264_qsv -global_quality 29 -b:v 4627k -maxrate 4871k -bufsize 9742k' -Label 'QVBR事前検出テスト'
-        Assert-Equal 1 $abortResult.ExitCode '不一致時は失敗として返る'
-        Assert-Equal 'QsvRateControlMismatch' $abortResult.Tier '不一致の階層名が返る'
-        Assert-Equal $false $script:FullEncodeCalled '不一致時は本エンコードを実行しない'
+        Assert-Equal 1 $abortResult.ExitCode '代替も検証できなければ失敗として返る'
+        Assert-Equal 'QvbrRateControlMismatch' $abortResult.Tier '不一致の階層名が返る'
+        Assert-Equal '' $script:FullEncodeArgs '代替も検証できなければ本エンコードを実行しない'
     }
     finally {
         ${function:Test-EncodeConfiguration} = $savedProbe

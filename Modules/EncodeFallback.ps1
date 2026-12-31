@@ -176,23 +176,25 @@ function Test-IsHwRelatedFailureClass {
     return ($Class -in @('HwDecodeInit', 'HwFilter', 'HwEncodeInit'))
 }
 
-function Test-QsvQvbrIntent {
+function Test-QvbrIntent {
     <#
     .SYNOPSIS
-        容量上限付き QSV 品質制御 (QVBR) を意図した引数かどうかを判定する。
-        h264/hevc_qsv + global_quality + 正の maxrate の組み合わせが対象じゃ。
-        maxrate 無しは ICQ (容量不問)、global_quality 無しは通常のビットレート制御ゆえ対象外。
+        容量上限付き品質制御 (QVBR) を意図した引数かどうかを判定する。
+        QSV/VAAPI は global_quality + 正の maxrate、AMF は -rc qvbr + 正の maxrate が対象じゃ。
+        maxrate 無しは品質のみ (容量不問)、品質指定無しは通常のビットレート制御ゆえ対象外。
     #>
     param([string]$Arguments)
     if ([string]::IsNullOrWhiteSpace($Arguments)) { return $false }
-    if ($Arguments -notmatch '(?i)-c:v(?::\S+)?\s+(?:h264|hevc)_qsv\b') { return $false }
-    if ($Arguments -notmatch '(?i)(?:^|\s)-global_quality(?::\S+)?\s+\d+\b') { return $false }
     $maxrate = [regex]::Match($Arguments, '(?i)(?:^|\s)-maxrate(?::\S+)?\s+(?<value>[0-9]+(?:\.[0-9]+)?)')
-    if (-not $maxrate.Success) { return $false }
-    return ([double]$maxrate.Groups['value'].Value -gt 0)
+    if (-not $maxrate.Success -or [double]$maxrate.Groups['value'].Value -le 0) { return $false }
+    if ($Arguments -match '(?i)-c:v(?::\S+)?\s+(?:(?:h264|hevc|vp9|av1)_qsv|(?:h264|hevc)_vaapi)\b' -and
+        $Arguments -match '(?i)(?:^|\s)-global_quality(?::\S+)?\s+\d+\b') { return $true }
+    if ($Arguments -match '(?i)-c:v(?::\S+)?\s+(?:h264|hevc|av1)_amf\b' -and
+        $Arguments -match '(?i)(?:^|\s)-rc(?::\S+)?\s+qvbr\b') { return $true }
+    return $false
 }
 
-function Get-QsvRateControlMismatch {
+function Get-QvbrRateControlMismatch {
     <#
     .SYNOPSIS
         QVBR を意図した引数で、実際のレート制御が QVBR でなかった場合にその方式名を返す。
@@ -203,11 +205,11 @@ function Get-QsvRateControlMismatch {
         [string]$Arguments,
         [string]$StdErr
     )
-    if (-not (Test-QsvQvbrIntent -Arguments $Arguments)) { return $null }
+    if (-not (Test-QvbrIntent -Arguments $Arguments)) { return $null }
     if ([string]::IsNullOrWhiteSpace($StdErr)) { return $null }
 
     # verbose ログの実稼働モードが最も確かじゃ
-    $actualModes = [regex]::Matches($StdErr, '(?im)RateControlMethod:\s*([A-Z0-9_]+)')
+    $actualModes = [regex]::Matches($StdErr, '(?im)(?:RateControlMethod:|RC mode:)\s*([A-Z0-9_]+)')
     if ($actualModes.Count -gt 0) {
         $actualMode = $actualModes[$actualModes.Count - 1].Groups[1].Value
         if ($actualMode -eq 'QVBR') { return $null }
@@ -269,6 +271,21 @@ function Convert-GpuFilterToCpuFilter {
     return [regex]::Replace($ArgString, '(?<=-vf\s+")[^"]*(?=")', { $newVf })
 }
 
+function Convert-QvbrToVbrArguments {
+    <#
+    .SYNOPSIS
+        QVBR 意図の引数を、容量上限だけは守る VBR 形式へ変換する。
+        QVBR 不可なドライバ/GPU でのフォールバック用じゃ。対象外なら引数をそのまま返す。
+    #>
+    param([string]$ArgString)
+    if (-not (Test-QvbrIntent -Arguments $ArgString)) { return $ArgString }
+    $result = $ArgString
+    $result = $result -replace '(?i)\s+-global_quality(?::\S+)?\s+\d+', ''
+    $result = $result -replace '(?i)(\s+-rc(?::\S+)?\s+)qvbr\b', '$1vbr_peak'
+    $result = $result -replace '(?i)\s+-qvbr_quality_level(?::\S+)?\s+\d+', ''
+    return ($result -replace '\s{2,}', ' ').Trim()
+}
+
 function Get-FallbackArgumentTiers {
     param(
         [string]$Arguments,
@@ -290,10 +307,17 @@ function Get-FallbackArgumentTiers {
         }
     }
 
+    # QVBR 不可な環境では品質指定を外した VBR へ落とし、容量上限だけは守る
+    $rateControlBaseArgs = $tiers[$tiers.Count - 1].Args
+    $vbrArgs = Convert-QvbrToVbrArguments -ArgString $rateControlBaseArgs
+    if ($vbrArgs -ne $rateControlBaseArgs) {
+        $tiers.Add([pscustomobject]@{ Name = 'QVBR不可→VBR (容量上限維持)'; Args = $vbrArgs; Kind = 'RateControlFallback' })
+    }
+
     if ($AllowCpuEncoderFallback) {
         $cpuArgs = Remove-HwAccelArguments -ArgString $cpuFilterArgs
-        $cpuArgs = [regex]::Replace($cpuArgs, '(?i)-c:v\s+\S+_(nvenc|qsv|amf|vulkan|d3d12va|mf)\b', '-c:v libx264')
-        $cpuArgs = $cpuArgs -replace '(?i)\s+-(?:rc|preset|tune|global_quality|qp|cq|b:v|maxrate|bufsize)\s+\S+', ''
+        $cpuArgs = [regex]::Replace($cpuArgs, '(?i)-c:v\s+\S+_(nvenc|qsv|amf|vaapi|vulkan|d3d12va|mf)\b', '-c:v libx264')
+        $cpuArgs = $cpuArgs -replace '(?i)\s+-(?:rc|preset|tune|quality|global_quality|qvbr_quality_level|qp|cq|b:v|maxrate|bufsize)\s+\S+', ''
         if ($cpuArgs -ne $cpuFilterArgs) {
             $tiers.Add([pscustomobject]@{ Name = 'CPUエンコーダ (libx264)'; Args = $cpuArgs; Kind = 'CpuEncoder' })
         }
@@ -372,9 +396,9 @@ function Test-EncodeConfiguration {
     $result = Invoke-ProbeFfmpeg -Arguments $probe
     $class = if ($result.ExitCode -eq 0) { '' } else { Get-EncodeFailureClass -StdErr $result.StdErr }
     # 終了コード 0 でも QVBR のつもりが CQP へ落ちておれば容量上限が効かぬため失敗として扱う
-    $rateControlMismatch = Get-QsvRateControlMismatch -Arguments $probe -StdErr $result.StdErr
+    $rateControlMismatch = Get-QvbrRateControlMismatch -Arguments $probe -StdErr $result.StdErr
     if ($result.ExitCode -eq 0 -and $rateControlMismatch) {
-        $class = 'QsvRateControlMismatch'
+        $class = 'QvbrRateControlMismatch'
     }
     return @{ Success = ($result.ExitCode -eq 0 -and -not $rateControlMismatch); StdErr = $result.StdErr; Class = $class; ProbeArgs = $probe; RateControlMismatch = $rateControlMismatch }
 }
@@ -484,11 +508,14 @@ function Invoke-EncodeWithFallback {
     $startIndex = 0
     $cached = Get-EncodeCapability -Key $key
     # QVBR 意図の引数は、旧版が CQP 落ちを見逃して保存した OK キャッシュで検出を省かぬよう毎回検証する
-    $isQvbrIntent = Test-QsvQvbrIntent -Arguments $Arguments
+    $isQvbrIntent = Test-QvbrIntent -Arguments $Arguments
+    $rateControlMismatchSeen = $null
+    $probeSucceeded = $false
     if (-not $SkipPreflight -and (-not $cached -or $isQvbrIntent)) {
         for ($i = 0; $i -lt $tiers.Count; $i++) {
             $probe = Test-EncodeConfiguration -Arguments $tiers[$i].Args
             if ($probe.Success) {
+                $probeSucceeded = $true
                 Set-EncodeCapability -Key $key -Status 'OK'
                 if (Get-Command Write-Log -ErrorAction SilentlyContinue) {
                     Write-Log "[Preflight] $($Label): tier $($i + 1) ($($tiers[$i].Name)) で検証成功" -Level 'DEBUG'
@@ -497,20 +524,37 @@ function Invoke-EncodeWithFallback {
                 break
             }
             Set-EncodeCapability -Key "$key|tier$i" -Status 'Failed' -FailureClass $probe.Class
-            if ($probe.Class -eq 'QsvRateControlMismatch') {
-                # 階層を変えてもエンコーダのレート制御は直らぬ。本エンコードで容量超過する前に止める
-                if (Get-Command Write-Log -ErrorAction SilentlyContinue) {
-                    Write-Log "[Preflight] $($Label): QVBRを要求したが実際は $($probe.RateControlMismatch) のため本エンコードを中止します (容量上限が効きません)" -Level 'ERROR'
+            if ($probe.Class -eq 'QvbrRateControlMismatch') {
+                $rateControlMismatchSeen = $probe
+                # 同じ品質指定の階層を繰り返しても直らぬ。VBR フォールバック階層へ直接進む
+                $fallbackIndex = -1
+                for ($j = $i + 1; $j -lt $tiers.Count; $j++) {
+                    if ($tiers[$j].Kind -eq 'RateControlFallback') { $fallbackIndex = $j; break }
                 }
-                return @{
-                    ExitCode = 1
-                    StdErr   = "QSVレート制御不一致: QVBR要求に対して実際は $($probe.RateControlMismatch) でした。容量上限が効かないため本エンコードを中止しました。`n$($probe.StdErr)"
-                    Tier     = 'QsvRateControlMismatch'
-                    TierName = '事前検出で中止'
+                if ($fallbackIndex -ge 0) {
+                    if (Get-Command Write-Log -ErrorAction SilentlyContinue) {
+                        Write-Log "[Preflight] $($Label): QVBRを要求したが実際は $($probe.RateControlMismatch) のため、容量上限を守るVBRへ落とします" -Level 'WARN'
+                    }
+                    $i = $fallbackIndex - 1
+                    continue
                 }
+                break
             }
             if (Get-Command Write-Log -ErrorAction SilentlyContinue) {
                 Write-Log "[Preflight] $($Label): tier $($i + 1) ($($tiers[$i].Name)) 検証失敗 ($($probe.Class))" -Level 'WARN'
+            }
+        }
+        if ($rateControlMismatchSeen -and -not $probeSucceeded) {
+            # QVBR のつもりが上限の効かぬ方式へ落ちており、代替階層でも検証できなかった。
+            # 本エンコードで容量超過する前に止める
+            if (Get-Command Write-Log -ErrorAction SilentlyContinue) {
+                Write-Log "[Preflight] $($Label): QVBRを要求したが実際は $($rateControlMismatchSeen.RateControlMismatch) のため本エンコードを中止します (容量上限が効きません)" -Level 'ERROR'
+            }
+            return @{
+                ExitCode = 1
+                StdErr   = "レート制御不一致: QVBR要求に対して実際は $($rateControlMismatchSeen.RateControlMismatch) でした。容量上限が効かないため本エンコードを中止しました。`n$($rateControlMismatchSeen.StdErr)"
+                Tier     = 'QvbrRateControlMismatch'
+                TierName = '事前検出で中止'
             }
         }
     }

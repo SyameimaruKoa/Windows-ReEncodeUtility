@@ -161,9 +161,9 @@ try {
             }
         }
     }
-    # Intel H.264/H.265 の容量制限は QVBR（品質 + 平均/最大レート予算）であること。
+    # Intel 全コーデックの容量制限は QVBR（品質 + 平均/最大レート予算）であること。
     # -b:v が欠けると global_quality + maxrate でも CQP へ落ちて上限が効かぬ回帰を防ぐ
-    foreach ($codec in @('H.264', 'H.265')) {
+    foreach ($codec in @('H.264', 'H.265', 'VP9', 'AV1')) {
         $qvbrOpts = Build-PlatformVideoOptions -HW 'Intel' -Codec $codec -QualityMode 'CRF+Maxrate' `
             -QualityValue 29 -Preset 'medium' -MaxrateKbps 4000
         Assert-Ok -Condition ($qvbrOpts -match '-global_quality 29 -b:v 3800k -maxrate 4000k -bufsize 8000k') `
@@ -172,6 +172,29 @@ try {
             -QualityValue 29 -Preset 'medium' -MaxrateKbps 0
         Assert-Ok -Condition ($icqOpts -match '-global_quality 29' -and $icqOpts -notmatch '-maxrate|-b:v') `
             -Name "生成: Intel / $codec / ICQのみ" -Detail $icqOpts
+    }
+    # AMD AMF / VAAPI の容量制限も QVBR、基本は品質であること
+    foreach ($codec in @('H.264', 'H.265', 'AV1')) {
+        $amfOpts = Build-PlatformVideoOptions -HW 'AMD' -Codec $codec -QualityMode 'CRF+Maxrate' `
+            -QualityValue 28 -Preset 'balanced' -MaxrateKbps 4000
+        Assert-Ok -Condition ($amfOpts -match '-rc qvbr -qvbr_quality_level 28 -b:v 3800k -maxrate 4000k -bufsize 8000k') `
+            -Name "生成: AMD / $codec / QVBR予算" -Detail $amfOpts
+    }
+    foreach ($codec in @('H.264', 'H.265')) {
+        $vaapiOpts = Build-PlatformVideoOptions -HW 'VAAPI' -Codec $codec -QualityMode 'CRF+Maxrate' `
+            -QualityValue 29 -Preset '' -MaxrateKbps 4000
+        Assert-Ok -Condition ($vaapiOpts -match '-global_quality 29 -b:v 3800k -maxrate 4000k -bufsize 8000k') `
+            -Name "生成: VAAPI / $codec / QVBR予算" -Detail $vaapiOpts
+        $vaapiCrqOpts = Build-PlatformVideoOptions -HW 'VAAPI' -Codec $codec -QualityMode 'CRF' `
+            -QualityValue 29 -Preset '' -MaxrateKbps 0
+        Assert-Ok -Condition ($vaapiCrqOpts -match '-global_quality 29' -and $vaapiCrqOpts -notmatch '-q:v|-maxrate') `
+            -Name "生成: VAAPI / $codec / 品質のみ" -Detail $vaapiCrqOpts
+    }
+    foreach ($codec in @('H.264', 'H.265', 'AV1')) {
+        $nvOpts = Build-PlatformVideoOptions -HW 'NVIDIA' -Codec $codec -QualityMode 'CRF+Maxrate' `
+            -QualityValue 33 -Preset 'p4' -MaxrateKbps 4000
+        Assert-Ok -Condition ($nvOpts -match '-rc vbr -cq 33 -b:v 0 -maxrate 4000k') `
+            -Name "生成: NVIDIA / $codec / CQ+上限" -Detail $nvOpts
     }
     # 2pass（CPU限定）のオプション生成
     foreach ($q in @('Bitrate')) {
