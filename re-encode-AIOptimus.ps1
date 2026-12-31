@@ -1907,8 +1907,9 @@ function Build-PlatformVideoOptions {
                         # 容量制限時は固定量子化(CQP)を避け、VBRでシーンごとにレートを配分する
                         $parts += "-b:v ${MaxrateKbps}k -maxrate $($MaxrateKbps * 2)k -bufsize $($MaxrateKbps * 4)k"
                     }
-                    elseif ($encoder -eq "hevc_qsv") {
-                        # QVBR: 品質目標を維持しつつ容量予算を上限に利用する
+                    elseif ($encoder -in @("h264_qsv", "hevc_qsv")) {
+                        # QVBR: 品質目標を維持しつつ容量予算を上限に利用する。
+                        # -b:v が無いと global_quality + maxrate でも CQP へ落ちて上限が効かぬため必須じゃ
                         $qvbrBitrateKbps = [int][math]::Floor($MaxrateKbps * 0.95)
                         $parts += "-global_quality $QualityValue -b:v ${qvbrBitrateKbps}k -maxrate ${MaxrateKbps}k -bufsize $($MaxrateKbps * 2)k"
                     }
@@ -2269,7 +2270,7 @@ function Invoke-PlatformAutoSetup {
     $videoOptions = Add-ChipOnlyToVideo -VideoOptions $videoOptions -ChipOnly $chipOnly
 
     # --- 確認画面 ---
-    $qualityDesc = if ($PlatformConfig.NoMaxrate) { "CRF (品質優先・ビットレート上限なし)" } elseif ($selectedHW -eq "Intel" -and $auto.Codec -eq "VP9") { "QSV VBR (容量上限から自動計算)" } elseif ($selectedHW -eq "Intel" -and $auto.Codec -eq "H.265") { "QSV QVBR (品質目標・容量予算を併用)" } else { "CRF+Maxrate (容量内で最大品質を自動確保)" }
+    $qualityDesc = if ($PlatformConfig.NoMaxrate) { "CRF (品質優先・ビットレート上限なし)" } elseif ($selectedHW -eq "Intel" -and $auto.Codec -eq "VP9") { "QSV VBR (容量上限から自動計算)" } elseif ($selectedHW -eq "Intel" -and $auto.Codec -in @("H.264", "H.265")) { "QSV QVBR (品質目標・容量予算を併用)" } else { "CRF+Maxrate (容量内で最大品質を自動確保)" }
     $sizeDisp = if ($PlatformConfig.MaxFileSizeMB -ge 1024) { "$([math]::Round($PlatformConfig.MaxFileSizeMB / 1024, 1)) GB" } else { "$($PlatformConfig.MaxFileSizeMB) MB" }
     if (Get-Command -Name 'Clear-Screen' -CommandType Function -ErrorAction SilentlyContinue) { Clear-Screen }
     Write-Host "============= おまかせ自動設定 ============="
@@ -2410,7 +2411,7 @@ function Invoke-PlatformDetailedSetup {
             }
         }
         else {
-            $modeDesc = if ($selectedHW -eq "Intel" -and $selectedCodec -eq "VP9") { "QSV VBR (1pass)" } elseif ($selectedHW -eq "Intel" -and $selectedCodec -eq "H.265") { "QSV QVBR (1pass)" } else { "CRF+Maxrate (1pass)" }
+            $modeDesc = if ($selectedHW -eq "Intel" -and $selectedCodec -eq "VP9") { "QSV VBR (1pass)" } elseif ($selectedHW -eq "Intel" -and $selectedCodec -in @("H.264", "H.265")) { "QSV QVBR (1pass)" } else { "CRF+Maxrate (1pass)" }
             Write-Host "`n  ℹ 2passはCPUエンコーダーのみ対応のため、$modeDesc を使用します。`n" -ForegroundColor Cyan
             $qualityMode = "CRF+Maxrate"
             $twoPassMode = $false
@@ -2647,7 +2648,7 @@ function Invoke-PlatformDetailedSetup {
     elseif ($selectedHW -eq "Intel" -and $selectedCodec -eq "VP9") {
         "QSV VBR (容量上限から自動計算)"
     }
-    elseif ($selectedHW -eq "Intel" -and $selectedCodec -eq "H.265") {
+    elseif ($selectedHW -eq "Intel" -and $selectedCodec -in @("H.264", "H.265")) {
         "QSV QVBR (品質目標・容量予算を併用)"
     }
     else {
@@ -3852,13 +3853,13 @@ function Invoke-EncodeFile {
                 Write-Log "入力ファイル長      : $durationStr ($([math]::Round($effectiveDuration))秒)$(if ($cutInfo) { ' (カット後)' })"
                 Write-Log "音声ビットレート    : ${actualAudioKbps} kbps (${audioBrSource})"
                 $isIntelVp9Vbr = ($Config.HWEncoder -eq "Intel" -and $Config.CodecName -eq "VP9" -and $Config.QualityMode -eq "CRF+Maxrate")
-                $isIntelHevcQvbr = ($Config.HWEncoder -eq "Intel" -and $Config.CodecName -eq "H.265" -and $Config.QualityMode -eq "CRF+Maxrate")
+                $isIntelQvbr = ($Config.HWEncoder -eq "Intel" -and $Config.CodecName -in @("H.264", "H.265") -and $Config.QualityMode -eq "CRF+Maxrate")
                 if ($isIntelVp9Vbr) {
                     Write-Log "映像目標ビットレート: ~$targetBitrateKbps kbps (${audioBrDesc}を差し引き)"
                     Write-Log "映像最大ビットレート: $($targetBitrateKbps * 2) kbps"
                     Write-Log "品質方式            : QSV VBR (平均 ${targetBitrateKbps}kbps / ピーク $($targetBitrateKbps * 2)kbps / マージン: $([math]::Round($marginFactor * 100))%)"
                 }
-                elseif ($isIntelHevcQvbr) {
+                elseif ($isIntelQvbr) {
                     $qvbrBitrateKbps = [int][math]::Floor($targetBitrateKbps * 0.95)
                     Write-Log "映像目標ビットレート: ~$qvbrBitrateKbps kbps (${audioBrDesc}を差し引き)"
                     Write-Log "映像最大ビットレート: $targetBitrateKbps kbps"
@@ -3960,8 +3961,8 @@ function Invoke-EncodeFile {
         }
 
         $ffmpegArgsList = @("-hide_banner", "-y")
-        $isHevcQvbrEncode = ($Config.PlatformMode -and $Config.HWEncoder -eq "Intel" -and $Config.CodecName -eq "H.265" -and $Config.QualityMode -eq "CRF+Maxrate")
-        if ($isHevcQvbrEncode) { $ffmpegArgsList += @("-loglevel", "verbose") }
+        $isQsvQvbrEncode = ($Config.PlatformMode -and $Config.HWEncoder -eq "Intel" -and $Config.CodecName -in @("H.264", "H.265") -and $Config.QualityMode -eq "CRF+Maxrate")
+        if ($isQsvQvbrEncode) { $ffmpegArgsList += @("-loglevel", "verbose") }
         if ($isDashInput) {
             # DASH入力はタイムスタンプ欠落/逆行が発生しやすいためPTS生成を有効化
             $ffmpegArgsList += @("-fflags", "+genpts")
@@ -4014,7 +4015,7 @@ function Invoke-EncodeFile {
             $result = Invoke-QsvEncodeWithDepthFallback -Arguments $finalArgString -DurationSeconds $effectiveDuration
         }
 
-        if ($isHevcQvbrEncode) {
+        if ($isQsvQvbrEncode) {
             $actualModes = [regex]::Matches($result.StdErr, '(?im)RateControlMethod:\s*([A-Z0-9_]+)')
             if ($actualModes.Count -gt 0) {
                 $actualMode = $actualModes[$actualModes.Count - 1].Groups[1].Value

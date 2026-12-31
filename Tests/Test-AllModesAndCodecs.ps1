@@ -161,6 +161,18 @@ try {
             }
         }
     }
+    # Intel H.264/H.265 の容量制限は QVBR（品質 + 平均/最大レート予算）であること。
+    # -b:v が欠けると global_quality + maxrate でも CQP へ落ちて上限が効かぬ回帰を防ぐ
+    foreach ($codec in @('H.264', 'H.265')) {
+        $qvbrOpts = Build-PlatformVideoOptions -HW 'Intel' -Codec $codec -QualityMode 'CRF+Maxrate' `
+            -QualityValue 29 -Preset 'medium' -MaxrateKbps 4000
+        Assert-Ok -Condition ($qvbrOpts -match '-global_quality 29 -b:v 3800k -maxrate 4000k -bufsize 8000k') `
+            -Name "生成: Intel / $codec / QVBR予算" -Detail $qvbrOpts
+        $icqOpts = Build-PlatformVideoOptions -HW 'Intel' -Codec $codec -QualityMode 'CRF' `
+            -QualityValue 29 -Preset 'medium' -MaxrateKbps 0
+        Assert-Ok -Condition ($icqOpts -match '-global_quality 29' -and $icqOpts -notmatch '-maxrate|-b:v') `
+            -Name "生成: Intel / $codec / ICQのみ" -Detail $icqOpts
+    }
     # 2pass（CPU限定）のオプション生成
     foreach ($q in @('Bitrate')) {
         $pass1 = Build-PlatformVideoOptions -HW 'CPU' -Codec 'H.264' -QualityMode $q -QualityValue 25 -Preset 'veryfast' -MaxrateKbps 3000
