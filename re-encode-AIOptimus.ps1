@@ -1888,8 +1888,8 @@ function Build-PlatformVideoOptions {
     switch ($HW) {
         "NVIDIA" {
             switch ($QualityMode) {
-                "CRF" { $parts += "-rc vbr -cq $QualityValue" }
-                "CRF+Maxrate" { $parts += "-rc vbr -cq $QualityValue -maxrate ${MaxrateKbps}k -bufsize $($MaxrateKbps * 2)k" }
+                "CRF" { $parts += "-rc vbr -cq $QualityValue -b:v 0" }
+                "CRF+Maxrate" { $parts += "-rc vbr -cq $QualityValue -b:v 0 -maxrate ${MaxrateKbps}k -bufsize $($MaxrateKbps * 2)k" }
                 "Bitrate" { $parts += "-rc vbr -b:v ${MaxrateKbps}k -maxrate ${MaxrateKbps}k -bufsize $($MaxrateKbps * 2)k" }
             }
             $parts += "-preset $Preset"
@@ -1903,18 +1903,11 @@ function Build-PlatformVideoOptions {
                     else { $parts += "-global_quality $QualityValue" }
                 }
                 "CRF+Maxrate" {
-                    if ($isIntelVp9Qsv) {
-                        # 容量制限時は固定量子化(CQP)を避け、VBRでシーンごとにレートを配分する
-                        $parts += "-b:v ${MaxrateKbps}k -maxrate $($MaxrateKbps * 2)k -bufsize $($MaxrateKbps * 4)k"
-                    }
-                    elseif ($encoder -eq "hevc_qsv") {
-                        # QVBR: 品質目標を維持しつつ容量予算を上限に利用する
-                        $qvbrBitrateKbps = [int][math]::Floor($MaxrateKbps * 0.95)
-                        $parts += "-global_quality $QualityValue -b:v ${qvbrBitrateKbps}k -maxrate ${MaxrateKbps}k -bufsize $($MaxrateKbps * 2)k"
-                    }
-                    else {
-                        $parts += "-global_quality $QualityValue -maxrate ${MaxrateKbps}k -bufsize $($MaxrateKbps * 2)k"
-                    }
+                    # QVBR: 品質目標を維持しつつ容量予算を上限に利用する。
+                    # -b:v が無いと global_quality + maxrate でも CQP へ落ちて上限が効かぬため必須じゃ。
+                    # VP9/AV1等でQVBR不可なドライバではPreflight検出でVBRへ落とし、容量上限だけは守る
+                    $qvbrBitrateKbps = [int][math]::Floor($MaxrateKbps * 0.95)
+                    $parts += "-global_quality $QualityValue -b:v ${qvbrBitrateKbps}k -maxrate ${MaxrateKbps}k -bufsize $($MaxrateKbps * 2)k"
                 }
                 "Bitrate" { $parts += "-b:v ${MaxrateKbps}k -maxrate ${MaxrateKbps}k -bufsize $($MaxrateKbps * 2)k" }
             }
@@ -1923,15 +1916,24 @@ function Build-PlatformVideoOptions {
         "AMD" {
             switch ($QualityMode) {
                 "CRF" { $parts += "-rc cqp -qp_i $QualityValue -qp_p $QualityValue -qp_b $QualityValue" }
-                "CRF+Maxrate" { $parts += "-rc vbr_peak -qp_i $QualityValue -qp_p $QualityValue -b:v ${MaxrateKbps}k -maxrate ${MaxrateKbps}k" }
+                "CRF+Maxrate" {
+                    # QVBR: 品質目標 + 容量予算。不可なGPU/ドライバではPreflight検出でVBRへ落とす
+                    $qvbrBitrateKbps = [int][math]::Floor($MaxrateKbps * 0.95)
+                    $parts += "-rc qvbr -qvbr_quality_level $QualityValue -b:v ${qvbrBitrateKbps}k -maxrate ${MaxrateKbps}k -bufsize $($MaxrateKbps * 2)k"
+                }
                 "Bitrate" { $parts += "-rc vbr_peak -b:v ${MaxrateKbps}k -maxrate ${MaxrateKbps}k" }
             }
             $parts += "-quality $Preset"
         }
         "VAAPI" {
             switch ($QualityMode) {
-                "CRF" { $parts += "-q:v $QualityValue" }
-                "CRF+Maxrate" { $parts += "-q:v $QualityValue -maxrate ${MaxrateKbps}k -bufsize $($MaxrateKbps * 2)k" }
+                "CRF" { $parts += "-global_quality $QualityValue" }
+                "CRF+Maxrate" {
+                    # QVBR: -q:v + maxrate はCQP扱いで上限が効かぬ。global_quality + -b:v が要る。
+                    # QVBR不可なドライバではPreflight検出でVBRへ落とし、容量上限だけは守る
+                    $qvbrBitrateKbps = [int][math]::Floor($MaxrateKbps * 0.95)
+                    $parts += "-global_quality $QualityValue -b:v ${qvbrBitrateKbps}k -maxrate ${MaxrateKbps}k -bufsize $($MaxrateKbps * 2)k"
+                }
                 "Bitrate" { $parts += "-b:v ${MaxrateKbps}k -maxrate ${MaxrateKbps}k -bufsize $($MaxrateKbps * 2)k" }
             }
         }
@@ -2269,7 +2271,7 @@ function Invoke-PlatformAutoSetup {
     $videoOptions = Add-ChipOnlyToVideo -VideoOptions $videoOptions -ChipOnly $chipOnly
 
     # --- 確認画面 ---
-    $qualityDesc = if ($PlatformConfig.NoMaxrate) { "CRF (品質優先・ビットレート上限なし)" } elseif ($selectedHW -eq "Intel" -and $auto.Codec -eq "VP9") { "QSV VBR (容量上限から自動計算)" } elseif ($selectedHW -eq "Intel" -and $auto.Codec -eq "H.265") { "QSV QVBR (品質目標・容量予算を併用)" } else { "CRF+Maxrate (容量内で最大品質を自動確保)" }
+    $qualityDesc = if ($PlatformConfig.NoMaxrate) { "CRF (品質優先・ビットレート上限なし)" } elseif ($selectedHW -in @("Intel", "AMD", "VAAPI")) { "QVBR (品質目標・容量予算を併用)" } else { "CRF+Maxrate (容量内で最大品質を自動確保)" }
     $sizeDisp = if ($PlatformConfig.MaxFileSizeMB -ge 1024) { "$([math]::Round($PlatformConfig.MaxFileSizeMB / 1024, 1)) GB" } else { "$($PlatformConfig.MaxFileSizeMB) MB" }
     if (Get-Command -Name 'Clear-Screen' -CommandType Function -ErrorAction SilentlyContinue) { Clear-Screen }
     Write-Host "============= おまかせ自動設定 ============="
@@ -2410,7 +2412,7 @@ function Invoke-PlatformDetailedSetup {
             }
         }
         else {
-            $modeDesc = if ($selectedHW -eq "Intel" -and $selectedCodec -eq "VP9") { "QSV VBR (1pass)" } elseif ($selectedHW -eq "Intel" -and $selectedCodec -eq "H.265") { "QSV QVBR (1pass)" } else { "CRF+Maxrate (1pass)" }
+            $modeDesc = if ($selectedHW -in @("Intel", "AMD", "VAAPI")) { "QVBR (1pass)" } else { "CRF+Maxrate (1pass)" }
             Write-Host "`n  ℹ 2passはCPUエンコーダーのみ対応のため、$modeDesc を使用します。`n" -ForegroundColor Cyan
             $qualityMode = "CRF+Maxrate"
             $twoPassMode = $false
@@ -2644,11 +2646,8 @@ function Invoke-PlatformDetailedSetup {
     elseif ($twoPassMode) {
         "2pass Bitrate (容量内でサイズ安定を優先)"
     }
-    elseif ($selectedHW -eq "Intel" -and $selectedCodec -eq "VP9") {
-        "QSV VBR (容量上限から自動計算)"
-    }
-    elseif ($selectedHW -eq "Intel" -and $selectedCodec -eq "H.265") {
-        "QSV QVBR (品質目標・容量予算を併用)"
+    elseif ($selectedHW -in @("Intel", "AMD", "VAAPI")) {
+        "QVBR (品質目標・容量予算を併用)"
     }
     else {
         "CRF+Maxrate (容量内で最大品質を自動確保)"
@@ -3851,18 +3850,12 @@ function Invoke-EncodeFile {
                 Write-Log "プラットフォーム    : $($Config.PlatformName) (上限: $sizeDisp)"
                 Write-Log "入力ファイル長      : $durationStr ($([math]::Round($effectiveDuration))秒)$(if ($cutInfo) { ' (カット後)' })"
                 Write-Log "音声ビットレート    : ${actualAudioKbps} kbps (${audioBrSource})"
-                $isIntelVp9Vbr = ($Config.HWEncoder -eq "Intel" -and $Config.CodecName -eq "VP9" -and $Config.QualityMode -eq "CRF+Maxrate")
-                $isIntelHevcQvbr = ($Config.HWEncoder -eq "Intel" -and $Config.CodecName -eq "H.265" -and $Config.QualityMode -eq "CRF+Maxrate")
-                if ($isIntelVp9Vbr) {
-                    Write-Log "映像目標ビットレート: ~$targetBitrateKbps kbps (${audioBrDesc}を差し引き)"
-                    Write-Log "映像最大ビットレート: $($targetBitrateKbps * 2) kbps"
-                    Write-Log "品質方式            : QSV VBR (平均 ${targetBitrateKbps}kbps / ピーク $($targetBitrateKbps * 2)kbps / マージン: $([math]::Round($marginFactor * 100))%)"
-                }
-                elseif ($isIntelHevcQvbr) {
+                $isQvbr = ($Config.HWEncoder -in @("Intel", "AMD", "VAAPI") -and $Config.QualityMode -eq "CRF+Maxrate")
+                if ($isQvbr) {
                     $qvbrBitrateKbps = [int][math]::Floor($targetBitrateKbps * 0.95)
                     Write-Log "映像目標ビットレート: ~$qvbrBitrateKbps kbps (${audioBrDesc}を差し引き)"
                     Write-Log "映像最大ビットレート: $targetBitrateKbps kbps"
-                    Write-Log "品質方式            : QSV QVBR (品質 $($Config.QualityValue) / 平均 ${qvbrBitrateKbps}kbps / ピーク ${targetBitrateKbps}kbps / マージン: $([math]::Round($marginFactor * 100))%)"
+                    Write-Log "品質方式            : QVBR (品質 $($Config.QualityValue) / 平均 ${qvbrBitrateKbps}kbps / ピーク ${targetBitrateKbps}kbps / マージン: $([math]::Round($marginFactor * 100))%)"
                 }
                 else {
                     Write-Log "映像最大ビットレート: ~$targetBitrateKbps kbps (${audioBrDesc}を差し引き)"
@@ -3960,8 +3953,8 @@ function Invoke-EncodeFile {
         }
 
         $ffmpegArgsList = @("-hide_banner", "-y")
-        $isHevcQvbrEncode = ($Config.PlatformMode -and $Config.HWEncoder -eq "Intel" -and $Config.CodecName -eq "H.265" -and $Config.QualityMode -eq "CRF+Maxrate")
-        if ($isHevcQvbrEncode) { $ffmpegArgsList += @("-loglevel", "verbose") }
+        $isQvbrEncode = ($Config.PlatformMode -and $Config.HWEncoder -in @("Intel", "AMD", "VAAPI") -and $Config.QualityMode -eq "CRF+Maxrate")
+        if ($isQvbrEncode) { $ffmpegArgsList += @("-loglevel", "verbose") }
         if ($isDashInput) {
             # DASH入力はタイムスタンプ欠落/逆行が発生しやすいためPTS生成を有効化
             $ffmpegArgsList += @("-fflags", "+genpts")
@@ -4014,25 +4007,28 @@ function Invoke-EncodeFile {
             $result = Invoke-QsvEncodeWithDepthFallback -Arguments $finalArgString -DurationSeconds $effectiveDuration
         }
 
-        if ($isHevcQvbrEncode) {
-            $actualModes = [regex]::Matches($result.StdErr, '(?im)RateControlMethod:\s*([A-Z0-9_]+)')
+        if ($isQvbrEncode -and $result.Tier -eq "RateControlFallback") {
+            Write-Log "QVBRが使えなかったため、容量上限を守るVBRで実行しました。" -Level "WARN"
+        }
+        elseif ($isQvbrEncode) {
+            $actualModes = [regex]::Matches($result.StdErr, '(?im)(?:RateControlMethod:|RC mode:)\s*([A-Z0-9_]+)')
             if ($actualModes.Count -gt 0) {
                 $actualMode = $actualModes[$actualModes.Count - 1].Groups[1].Value
                 if ($actualMode -eq "QVBR") {
-                    Write-Log "QSV実際のレート制御: $actualMode"
+                    Write-Log "実際のレート制御: $actualMode"
                 }
                 else {
-                    Write-Log "QSV実際のレート制御: $actualMode (要求したQVBRと異なります)" -Level "WARN"
+                    Write-Log "実際のレート制御: $actualMode (要求したQVBRと異なります)" -Level "WARN"
                 }
             }
             else {
                 $requestedModes = [regex]::Matches($result.StdErr, '(?im)Using the (.+?) ratecontrol method')
                 if ($requestedModes.Count -gt 0) {
                     $requestedMode = $requestedModes[$requestedModes.Count - 1].Groups[1].Value.Trim()
-                    Write-Log "FFmpegが選択したレート制御: $requestedMode (QSV実稼働モードは未確認)" -Level "WARN"
+                    Write-Log "FFmpegが選択したレート制御: $requestedMode (実稼働モードは未確認)" -Level "WARN"
                 }
                 else {
-                    Write-Log "QSVレート制御をログから確認できませんでした。FFmpeg詳細ログを確認してください。" -Level "WARN"
+                    Write-Log "レート制御をログから確認できませんでした。FFmpeg詳細ログを確認してください。" -Level "WARN"
                 }
             }
         }
